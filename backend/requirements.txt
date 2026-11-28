@@ -1,0 +1,9 @@
+# Model runtime (torch, torchvision, numpy, opencv), pinned by the training notebook.
+# On Linux, install torch from the CPU index first, see backend/README.md.
+-r ../model/api_artifacts/requirements.txt
+
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+# TikTok changes its site often; keep yt-dlp up to date.
+yt-dlp>=2025.1.1

@@ -1,0 +1,209 @@
+"""Loads the exported model once and scores videos clip by clip."""
+import importlib.util
+import json
+import logging
+import shutil
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
+
+import numpy as np
+import torch
+
+from .segments import normalize_clip, segment_starts
+
+logger = logging.getLogger(__name__)
+
+LIKELY_AI = "likely_ai"
+UNCERTAIN = "uncertain"
+LIKELY_REAL = "likely_real"
+
+AGGREGATIONS = {
+    "mean": lambda scores: float(np.mean(scores)),
+    "median": lambda scores: float(np.median(scores)),
+    "max": lambda scores: float(np.max(scores)),
+}
+
+
+class PredictionError(Exception):
+    """Raised when a video cannot be decoded or scored."""
+
+
+@dataclass(frozen=True)
+class Prediction:
+    ai_score: float
+    verdict: str
+    clip_scores: tuple[float, ...]
+    processing_seconds: float
+
+
+@dataclass(frozen=True)
+class ScoringPolicy:
+    """How many clips to score per video, how to combine them, and where the verdict bands start."""
+
+    clips: int
+    aggregation: str
+    likely_ai_threshold: float
+    uncertain_threshold: float
+    source: str
+
+    def __post_init__(self):
+        if self.clips < 1:
+            raise ValueError("clips must be at least 1")
+        if self.aggregation not in AGGREGATIONS:
+            raise ValueError(f"aggregation must be one of {sorted(AGGREGATIONS)}")
+        if not 0 < self.uncertain_threshold < self.likely_ai_threshold < 1:
+            raise ValueError(
+                f"Thresholds must satisfy 0 < uncertain ({self.uncertain_threshold}) "
+                f"< likely_ai ({self.likely_ai_threshold}) < 1"
+            )
+
+
+def ensure_ffmpeg_available() -> None:
+    missing = [tool for tool in ("ffmpeg", "ffprobe") if shutil.which(tool) is None]
+    if missing:
+        raise RuntimeError(
+            f"{', '.join(missing)} not found on PATH. Install FFmpeg 6.1.1 with libx264, "
+            "the same version the model was trained with."
+        )
+
+
+def classify_score(score: float, ai_threshold: float, uncertain_threshold: float) -> str:
+    """Map a video score to one of three verdicts shown in the extension.
+
+    The score is not a calibrated probability, so the extension shows a middle
+    "uncertain" band instead of forcing every video into AI or real.
+    """
+    if score >= ai_threshold:
+        return LIKELY_AI
+    if score >= uncertain_threshold:
+        return UNCERTAIN
+    return LIKELY_REAL
+
+
+def load_inference_module(artifacts_dir: Path) -> ModuleType:
+    """Import inference.py straight from the artifacts folder.
+
+    The file is exported by the training notebook together with the weights, so
+    loading it from there keeps the preprocessing and the model in sync.
+    """
+    source = artifacts_dir / "inference.py"
+    if not source.is_file():
+        raise FileNotFoundError(f"inference.py was not found in {artifacts_dir}")
+
+    spec = importlib.util.spec_from_file_location("exported_detector_inference", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_scoring_policy(
+    calibration_path: Path, model_version: str, model_threshold: float, fallback_uncertain: float
+) -> ScoringPolicy:
+    """Read the policy written by backend/scripts/calibrate_thresholds.py.
+
+    Without a calibration file the API falls back to what the model was
+    trained and tuned for: one centered clip and the threshold in config.json.
+    """
+    if not calibration_path.is_file():
+        logger.warning("No calibration file at %s; scoring one centered clip per video", calibration_path)
+        return ScoringPolicy(
+            clips=1,
+            aggregation="mean",
+            likely_ai_threshold=model_threshold,
+            uncertain_threshold=fallback_uncertain,
+            source="config.json",
+        )
+
+    calibration = json.loads(calibration_path.read_text(encoding="utf-8"))
+    if calibration["model_version"] != model_version:
+        raise ValueError(
+            f"{calibration_path.name} was made for {calibration['model_version']}, "
+            f"but the loaded model is {model_version}. Run calibrate_thresholds.py again."
+        )
+
+    return ScoringPolicy(
+        clips=calibration["clips"],
+        aggregation=calibration["aggregation"],
+        likely_ai_threshold=calibration["thresholds"]["likely_ai"],
+        uncertain_threshold=calibration["thresholds"]["uncertain"],
+        source=calibration_path.name,
+    )
+
+
+class VideoScorer:
+    """Turns clips of a video into raw model scores. Knows nothing about thresholds."""
+
+    def __init__(self, artifacts_dir: Path, device: str = "cpu"):
+        self.inference = load_inference_module(artifacts_dir)
+        self._predictor = self.inference.VideoPredictor(artifacts_dir, device=device)
+        self.cfg = self._predictor.cfg
+        self.model_version = Path(self.cfg.get("output_dir", "unknown")).name
+        self.model_threshold = float(self.cfg["threshold"])
+        # Running several batches at once on CPU only makes each one slower, so requests take turns.
+        self._model_lock = threading.Lock()
+
+    def probe_duration(self, video_path: Path) -> float:
+        return float(self.inference.probe_video(video_path, self.cfg)["duration"])
+
+    def score_clips(self, video_path: Path, starts: list[float], duration: float) -> list[float]:
+        # Each clip is a separate single-threaded FFmpeg run, so they can be normalized side by side.
+        with ThreadPoolExecutor(max_workers=len(starts)) as pool:
+            clips = list(pool.map(lambda start: normalize_clip(self.inference, video_path, self.cfg, start, duration), starts))
+
+        batch = np.stack([self.inference.transform_frames(frames, self.cfg) for frames in clips])
+        return self._run_model(batch)
+
+    @torch.inference_mode()
+    def _run_model(self, batch: np.ndarray) -> list[float]:
+        device = self._predictor.device
+        frames = torch.from_numpy(batch).to(device)
+
+        # Mirrors VideoPredictor.predict: fp16 autocast on GPU only, and features rounded
+        # through fp16 because the head was trained on fp16-cached features.
+        with self._model_lock:
+            with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=device.type == "cuda" and self.cfg["amp"]):
+                features = self._predictor.encoder(frames)
+            scores = self._predictor.head(features.half().float()).sigmoid()
+
+        return scores.cpu().tolist()
+
+
+class Detector:
+    def __init__(self, scorer: VideoScorer, policy: ScoringPolicy):
+        self.scorer = scorer
+        self.policy = policy
+
+    @property
+    def model_version(self) -> str:
+        return self.scorer.model_version
+
+    @property
+    def ai_threshold(self) -> float:
+        return self.policy.likely_ai_threshold
+
+    @property
+    def uncertain_threshold(self) -> float:
+        return self.policy.uncertain_threshold
+
+    def predict(self, video_path: Path) -> Prediction:
+        started = time.perf_counter()
+
+        try:
+            duration = self.scorer.probe_duration(video_path)
+            starts = segment_starts(duration, self.scorer.cfg["clip_seconds"], self.policy.clips)
+            clip_scores = self.scorer.score_clips(video_path, starts, duration)
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+            raise PredictionError(str(error)) from error
+
+        score = AGGREGATIONS[self.policy.aggregation](clip_scores)
+        return Prediction(
+            ai_score=score,
+            verdict=classify_score(score, self.ai_threshold, self.uncertain_threshold),
+            clip_scores=tuple(clip_scores),
+            processing_seconds=time.perf_counter() - started,
+        )
