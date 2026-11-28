@@ -1,0 +1,59 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+  --color-ai-dark: #030104;
+  --color-ai-deep: #0a0c02;
+  --color-ai-forest: #1c2209;
+  --color-ai-mid: #a4d043;
+  --color-ai-bright: #c0f53d;
+  --color-ai-lime: #bbf700;
+  --color-ai-white: #d9d9d9;
+  --color-ai-red: #ef4444;
+}
+
+:root {
+  --radius: 0.625rem;
+  --background: var(--color-ai-dark);
+  --foreground: var(--color-ai-lime);
+  --primary: var(--color-ai-lime);
+  --primary-foreground: var(--color-ai-dark);
+  --secondary: var(--color-ai-forest);
+  --secondary-foreground: var(--color-ai-mid);
+  --accent: var(--color-ai-bright);
+  --accent-foreground: var(--color-ai-dark);
+  --destructive: var(--color-ai-red);
+  --border: rgba(187, 247, 0, 0.15);
+  --input: transparent;
+  --ring: var(--color-ai-lime);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply w-96 bg-background text-foreground;
+  }
+}
