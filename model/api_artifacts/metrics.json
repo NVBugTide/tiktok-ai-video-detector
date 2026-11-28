@@ -1,58 +1,125 @@
 {
-  "auroc": 0.9824711496695273,
-  "average_precision": 0.9825263416820013,
   "head_type": "mlp",
   "training_stage": "frozen_feature_head",
-  "at_05": {
-    "threshold": 0.5,
-    "precision": 0.9701897018970189,
-    "recall": 0.8689320388349514,
-    "f1": 0.9167733674775929,
-    "real_fpr": 0.026602176541717048,
-    "confusion_matrix": [
-      [
-        805,
-        22
-      ],
-      [
-        108,
-        716
+  "validation": {
+    "auroc": 0.9579414892507873,
+    "average_precision": 0.9583233919832458,
+    "at_05": {
+      "threshold": 0.5,
+      "precision": 0.93048128342246,
+      "recall": 0.8018433179723502,
+      "f1": 0.8613861386138614,
+      "real_fpr": 0.058823529411764705,
+      "confusion_matrix": [
+        [
+          416,
+          26
+        ],
+        [
+          86,
+          348
+        ]
       ]
-    ]
-  },
-  "at_selected_threshold": {
-    "threshold": 0.13940979540348053,
-    "precision": 0.9346246973365617,
-    "recall": 0.9368932038834952,
-    "f1": 0.9357575757575758,
-    "real_fpr": 0.06529625151148731,
-    "confusion_matrix": [
-      [
-        773,
-        54
-      ],
-      [
-        52,
-        772
+    },
+    "at_selected_threshold": {
+      "threshold": 0.03131864219903946,
+      "precision": 0.875,
+      "recall": 0.9193548387096774,
+      "f1": 0.8966292134831461,
+      "real_fpr": 0.12895927601809956,
+      "confusion_matrix": [
+        [
+          385,
+          57
+        ],
+        [
+          35,
+          399
+        ]
       ]
-    ]
+    }
   },
-  "threshold_selection": "Maximum validation F1; independent test required for final reporting",
-  "generator_recall": {
-    "flux-3-video": 0.9454545454545454,
-    "gemini-omni-1.1-flash": 0.9444444444444444,
-    "grok-imagine-1.5": 0.9636363636363636,
-    "happyhorse-1.1": 0.9636363636363636,
-    "kling-3.0-pro": 0.9090909090909091,
-    "ltx-2.5-pro": 0.8545454545454545,
-    "minimax-h3-max": 0.9090909090909091,
-    "p-video-2-pro": 0.9454545454545454,
-    "pika-2.5": 0.9454545454545454,
-    "pixverse-v6": 0.9454545454545454,
-    "ray-3.2": 0.9818181818181818,
-    "seedance-2.5": 0.9636363636363636,
-    "veo-3.1": 0.9272727272727272,
-    "vidu-q3-pro": 0.9454545454545454,
-    "wan-3.0": 0.9090909090909091
+  "metadata_baselines": {
+    "raw": {
+      "validation_auroc": 1.0,
+      "validation_average_precision": 1.0,
+      "test_auroc": 1.0,
+      "test_average_precision": 1.0
+    },
+    "normalized": {
+      "validation_auroc": 0.5686161561398753,
+      "validation_average_precision": 0.597059911985252,
+      "test_auroc": 0.5283274165421026,
+      "test_average_precision": 0.6780306752571313
+    }
+  },
+  "finetuning": {
+    "status": "rejected",
+    "frozen_auroc": 0.9579414892507873,
+    "finetuned_auroc": 0.954391433992952,
+    "train_loss": 0.010915295748518558,
+    "minutes": 6.558563970833347
+  },
+  "test": {
+    "auroc": 0.954291230692576,
+    "average_precision": 0.9707780254094247,
+    "at_05": {
+      "threshold": 0.5,
+      "precision": 0.9659090909090909,
+      "recall": 0.8263888888888888,
+      "f1": 0.8907185628742516,
+      "real_fpr": 0.04708520179372197,
+      "confusion_matrix": [
+        [
+          425,
+          21
+        ],
+        [
+          125,
+          595
+        ]
+      ]
+    },
+    "at_selected_threshold": {
+      "threshold": 0.03131864219903946,
+      "precision": 0.902834008097166,
+      "recall": 0.9291666666666667,
+      "f1": 0.9158110882956879,
+      "real_fpr": 0.16143497757847533,
+      "confusion_matrix": [
+        [
+          374,
+          72
+        ],
+        [
+          51,
+          669
+        ]
+      ]
+    }
+  },
+  "test_error": null,
+  "limitations": [
+    "Real and AI labels still correspond to different source datasets.",
+    "Re-encoding does not remove all source cues, watermarks, or content differences.",
+    "The grouped test is held out but comes from the same datasets.",
+    "High metadata AUROC establishes an available shortcut, not proof that the CNN uses it."
+  ],
+  "test_generator_recall": {
+    "flux-3-video": 0.9583333333333334,
+    "gemini-omni-1.1-flash": 0.9375,
+    "grok-imagine-1.5": 0.9375,
+    "happyhorse-1.1": 0.9375,
+    "kling-3.0-pro": 0.9375,
+    "ltx-2.5-pro": 0.8958333333333334,
+    "minimax-h3-max": 0.9166666666666666,
+    "p-video-2-pro": 0.9166666666666666,
+    "pika-2.5": 0.9166666666666666,
+    "pixverse-v6": 0.9583333333333334,
+    "ray-3.2": 0.9583333333333334,
+    "seedance-2.5": 0.9583333333333334,
+    "veo-3.1": 0.9166666666666666,
+    "vidu-q3-pro": 0.8958333333333334,
+    "wan-3.0": 0.8958333333333334
   }
 }
