@@ -1,0 +1,58 @@
+{
+  "auroc": 0.9824711496695273,
+  "average_precision": 0.9825263416820013,
+  "head_type": "mlp",
+  "training_stage": "frozen_feature_head",
+  "at_05": {
+    "threshold": 0.5,
+    "precision": 0.9701897018970189,
+    "recall": 0.8689320388349514,
+    "f1": 0.9167733674775929,
+    "real_fpr": 0.026602176541717048,
+    "confusion_matrix": [
+      [
+        805,
+        22
+      ],
+      [
+        108,
+        716
+      ]
+    ]
+  },
+  "at_selected_threshold": {
+    "threshold": 0.13940979540348053,
+    "precision": 0.9346246973365617,
+    "recall": 0.9368932038834952,
+    "f1": 0.9357575757575758,
+    "real_fpr": 0.06529625151148731,
+    "confusion_matrix": [
+      [
+        773,
+        54
+      ],
+      [
+        52,
+        772
+      ]
+    ]
+  },
+  "threshold_selection": "Maximum validation F1; independent test required for final reporting",
+  "generator_recall": {
+    "flux-3-video": 0.9454545454545454,
+    "gemini-omni-1.1-flash": 0.9444444444444444,
+    "grok-imagine-1.5": 0.9636363636363636,
+    "happyhorse-1.1": 0.9636363636363636,
+    "kling-3.0-pro": 0.9090909090909091,
+    "ltx-2.5-pro": 0.8545454545454545,
+    "minimax-h3-max": 0.9090909090909091,
+    "p-video-2-pro": 0.9454545454545454,
+    "pika-2.5": 0.9454545454545454,
+    "pixverse-v6": 0.9454545454545454,
+    "ray-3.2": 0.9818181818181818,
+    "seedance-2.5": 0.9636363636363636,
+    "veo-3.1": 0.9272727272727272,
+    "vidu-q3-pro": 0.9454545454545454,
+    "wan-3.0": 0.9090909090909091
+  }
+}

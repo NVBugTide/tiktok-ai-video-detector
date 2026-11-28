@@ -1,0 +1,86 @@
+{
+  "ai_root": "/kaggle/input/datasets/bubbletidee/ai-videos-source-datapoint-ai/datapoint",
+  "real_root": "/kaggle/input/datasets/bubbletidee/real-videos-source-aigvd-bench/videos",
+  "output_dir": "/kaggle/working/video_detector_v2",
+  "cache_dir": "/kaggle/working/video_frames_v2_6f",
+  "seed": 42,
+  "val_fraction": 0.2,
+  "target_minutes": 120,
+  "search_reserve_minutes": 5,
+  "export_reserve_minutes": 5,
+  "pilot_videos": 200,
+  "auto_reduce_for_budget": true,
+  "max_ai_videos": null,
+  "num_frames": 6,
+  "image_size": 224,
+  "segment_seconds": 4.0,
+  "max_segment_frames": 96,
+  "probe_timeout": 8,
+  "decode_timeout": 15,
+  "cache_workers": 4,
+  "loader_workers": 2,
+  "batch_per_gpu": 16,
+  "amp": true,
+  "pretrained_backbone_path": null,
+  "feature_dim": 2560,
+  "pooling": "temporal_mean_std",
+  "head_types": [
+    "linear",
+    "mlp"
+  ],
+  "hidden_dim": 128,
+  "head_dropout": 0.3,
+  "head_lrs": [
+    0.001,
+    0.003
+  ],
+  "weight_decays": [
+    0.0001,
+    0.001
+  ],
+  "head_epochs": 20,
+  "head_batch_size": 512,
+  "patience": 3,
+  "finetune": true,
+  "finetune_reserve_minutes": 20,
+  "finetune_min_minutes": 10,
+  "finetune_backbone_lr": 1e-05,
+  "finetune_head_lr": 0.0001,
+  "finetune_benchmark_batches": 20,
+  "threshold": 0.13940979540348053,
+  "labels": {
+    "real": 0,
+    "ai": 1
+  },
+  "mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "selected_counts": {
+    "0": 4108,
+    "1": 4108
+  },
+  "pilot_decode_seconds_per_video": 0.4553207209949999,
+  "pilot_feature_seconds_per_video": 0.07391464951500012,
+  "head_type": "mlp",
+  "selected_head_lr": 0.001,
+  "selected_weight_decay": 0.001,
+  "training_stage": "frozen_feature_head",
+  "finetune_result": {
+    "status": "rejected",
+    "frozen_auroc": 0.9824711496695273,
+    "finetuned_auroc": 0.9818680222115259,
+    "train_loss": 0.01441601801232998,
+    "minutes": 10.217660739333345
+  },
+  "actual_counts": {
+    "0": 4108,
+    "1": 4108
+  }
+}
