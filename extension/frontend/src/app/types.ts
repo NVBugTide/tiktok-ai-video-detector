@@ -4,6 +4,8 @@ export type Verdict = "likely_ai" | "uncertain" | "likely_real";
 export type ScanResult = {
   video_id: string | null;
   ai_score: number;
+  // Null when the backend has no Platt scaling in calibration.json, so the popup can fall back to the raw score.
+  probability: number | null;
   verdict: Verdict;
   clip_scores: number[];
   thresholds: {
