@@ -16,5 +16,12 @@
       "32": "icons/icon32.png"
     }
   },
-  "permissions": ["activeTab", "scripting"]
+  "permissions": ["activeTab", "scripting", "storage", "declarativeNetRequestWithHostAccess"],
+  "host_permissions": [
+    "https://*.tiktok.com/*",
+    "https://*.tiktokcdn.com/*",
+    "https://*.tiktokcdn-us.com/*",
+    "http://localhost:8000/*",
+    "http://127.0.0.1:8000/*"
+  ]
 }
