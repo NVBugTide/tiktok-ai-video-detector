@@ -1,17 +1,17 @@
-"""Choose the clip count, aggregation and thresholds the API uses, from held-out videos.
+"""Pick how many clips the API scores, how it combines them, and where its thresholds sit.
 
-Every video in the manifest is scored at all clip positions that 1, 3 or 5
-clips would use. Each combination of clip count and aggregation is then
-evaluated, and the best one is written to backend/calibration.json.
-Thresholds are picked on the validation split only; the test split is
-reported but never used to choose anything.
+How it works: every video in the manifest is scored at the clip positions that
+1, 3 and 5 clips would use, and those per-clip scores are saved to a CSV as
+they come in, so a stopped run picks up where it left off. Each mix of clip
+count and aggregation (mean, median, max) then gets two thresholds from the
+real validation videos: by default "likely AI" flags 3% of them and "uncertain" 10%.
+The mix that catches the most AI videos on validation wins and is written to
+backend/calibration.json. The test split is only reported, never used to choose.
 
-Run from the repository root, with FFmpeg 6.1.1 on PATH:
+Run from the repository root with FFmpeg 6.1.1 on PATH:
     python -m backend.scripts.calibrate_thresholds --manifest eval/manifest.csv --scores eval/clip_scores.csv
 
-The manifest is a CSV with the columns split ("val" or "test"), label
-(0 = real, 1 = AI) and local_path. Clip scores are saved as they come in, so
-an interrupted run continues where it stopped.
+The manifest needs the columns split (val or test), label (0 real, 1 AI) and local_path.
 """
 import argparse
 import json
@@ -32,7 +32,6 @@ from backend.app.segments import segment_starts
 CLIP_COUNTS = (1, 3, 5)
 SAVE_EVERY = 50
 
-# Each worker process loads its own copy of the model once.
 _scorer: VideoScorer | None = None
 
 
@@ -43,11 +42,6 @@ def start_worker(artifacts_dir: str) -> None:
 
 
 def score_video(video_path: str) -> list[dict]:
-    """Score one video at every clip position used by any clip count.
-
-    The positions overlap between counts (the centre clip appears in 1 and 5,
-    for example), so each distinct position is normalized and scored once.
-    """
     path = Path(video_path)
     duration = _scorer.probe_duration(path)
     clip_seconds = _scorer.cfg["clip_seconds"]
@@ -90,7 +84,6 @@ def collect_clip_scores(manifest: pd.DataFrame, scores_path: Path, artifacts_dir
 
 
 def auroc(labels: np.ndarray, scores: np.ndarray) -> float:
-    """Area under the ROC curve via the rank-sum formula, so scikit-learn is not needed."""
     ranks = pd.Series(scores).rank().to_numpy()
     positives = labels == 1
     positive_count, negative_count = positives.sum(), (~positives).sum()
@@ -98,7 +91,6 @@ def auroc(labels: np.ndarray, scores: np.ndarray) -> float:
 
 
 def threshold_at_fpr(real_scores: np.ndarray, target_fpr: float) -> float:
-    """The lowest threshold that flags at most `target_fpr` of real videos as AI."""
     allowed_false_positives = math.floor(target_fpr * len(real_scores))
     highest_first = np.sort(real_scores)[::-1]
     if allowed_false_positives >= len(highest_first):
@@ -112,7 +104,6 @@ def rates_at(labels: np.ndarray, scores: np.ndarray, threshold: float) -> dict:
 
 
 def video_scores(clip_scores: pd.DataFrame, manifest: pd.DataFrame) -> pd.DataFrame:
-    """One row per video, clip count and aggregation."""
     rows = []
     for (path, clips), group in clip_scores.groupby(["local_path", "clips"]):
         for name, aggregate in AGGREGATIONS.items():
@@ -148,8 +139,6 @@ def evaluate(scores: pd.DataFrame, ai_fpr: float, uncertain_fpr: float) -> pd.Da
             "test_recall_uncertain": test_at_uncertain["recall"],
         })
 
-    # Best = most AI videos caught at the target false-positive rate on validation.
-    # Ties go to the higher AUROC, then to fewer clips because those are faster.
     return pd.DataFrame(results).sort_values(
         ["val_recall", "val_auroc", "clips"], ascending=[False, False, True]
     ).reset_index(drop=True)
