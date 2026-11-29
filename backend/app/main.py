@@ -1,8 +1,8 @@
-"""FastAPI app that scores TikTok videos with the exported AI-video detector.
+"""FastAPI app that scores TikTok videos sent by the browser extension.
 
-Run it from the repository root:
-    uvicorn backend.app.main:app --port 8000
+Run it from the repository root: uvicorn backend.app.main:app --port 8000
 """
+import hashlib
 import logging
 import os
 import tempfile
@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import BinaryIO
 
-from fastapi import APIRouter, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from .cache import ResultCache
@@ -37,7 +37,11 @@ logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(
 logger = logging.getLogger("detector_api")
 
 ALLOWED_UPLOAD_SUFFIXES = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
+RECORDED_CLIP_SUFFIXES = {".webm", ".mp4", ".mkv"}
+MAX_RECORDED_CLIP_BYTES = 20 * 1024 * 1024
+MAX_RECORDED_CLIPS = 8
 UPLOAD_CHUNK_BYTES = 1024 * 1024
+TIKTOK_VIDEO_ID_PATTERN = r"^\d{1,32}$"
 
 router = APIRouter()
 
@@ -55,25 +59,34 @@ def build_response(prediction: Prediction, detector: Detector, video_id: str | N
     )
 
 
-def find_cached_result(cache: ResultCache, video_id: str | None) -> PredictionResponse | None:
-    if not video_id:
+def find_cached_result(cache: ResultCache, key: str | None) -> PredictionResponse | None:
+    if not key:
         return None
 
-    cached = cache.get(video_id)
+    cached = cache.get(key)
     if cached is None:
         return None
     return cached.model_copy(update={"cached": True})
 
 
-def save_upload(source: BinaryIO, destination: Path, max_bytes: int) -> None:
-    """Copy the upload to disk in chunks and stop as soon as it gets too big."""
+def upload_suffix(upload: UploadFile, allowed: set[str]) -> str:
+    suffix = Path(upload.filename or "").suffix.lower()
+    if suffix not in allowed:
+        raise HTTPException(status_code=415, detail=f"Unsupported file type; use one of {', '.join(sorted(allowed))}")
+    return suffix
+
+
+def save_upload(source: BinaryIO, destination: Path, max_bytes: int) -> str:
     written = 0
+    digest = hashlib.sha256()
     with destination.open("wb") as target:
         while chunk := source.read(UPLOAD_CHUNK_BYTES):
             written += len(chunk)
             if written > max_bytes:
                 raise HTTPException(status_code=413, detail=f"The upload is larger than {max_bytes // (1024 * 1024)} MB")
+            digest.update(chunk)
             target.write(chunk)
+    return digest.hexdigest()
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -85,6 +98,7 @@ def health(request: Request) -> HealthResponse:
         model_version=state.detector.model_version,
         device=state.settings.device,
         clips_per_video=policy.clips,
+        clip_seconds=state.detector.clip_seconds,
         aggregation=policy.aggregation,
         calibration=policy.source,
     )
@@ -92,22 +106,25 @@ def health(request: Request) -> HealthResponse:
 
 @router.post("/predict", response_model=PredictionResponse)
 def predict_from_url(body: PredictUrlRequest, request: Request) -> PredictionResponse:
-    """Download a TikTok video by its link and score it."""
     state = request.app.state
+
+    if not state.settings.enable_url_downloads:
+        raise HTTPException(
+            status_code=403,
+            detail="Downloading by link is turned off on this server; upload the video file to /predict/upload instead",
+        )
 
     try:
         url = validate_tiktok_url(body.url)
     except InvalidVideoUrl as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
-    # Full links already contain the video ID, so a repeat scan needs no download at all.
     cached = find_cached_result(state.cache, video_id_from_url(url))
     if cached:
         return cached
 
     try:
         with state.downloader.download(url) as (video_id, video_path):
-            # Short links only reveal their video ID after yt-dlp has resolved them.
             cached = find_cached_result(state.cache, video_id)
             if cached:
                 return cached
@@ -128,18 +145,22 @@ def predict_from_url(body: PredictUrlRequest, request: Request) -> PredictionRes
 
 
 @router.post("/predict/upload", response_model=PredictionResponse)
-def predict_from_upload(request: Request, video: UploadFile = File(...)) -> PredictionResponse:
-    """Score an uploaded video file. Handy for testing without TikTok."""
+def predict_from_upload(
+    request: Request,
+    video: UploadFile = File(...),
+    video_id: str | None = Form(None, pattern=TIKTOK_VIDEO_ID_PATTERN),
+) -> PredictionResponse:
     state = request.app.state
-    suffix = Path(video.filename or "").suffix.lower()
-
-    if suffix not in ALLOWED_UPLOAD_SUFFIXES:
-        allowed = ", ".join(sorted(ALLOWED_UPLOAD_SUFFIXES))
-        raise HTTPException(status_code=415, detail=f"Unsupported file type; use one of {allowed}")
+    suffix = upload_suffix(video, ALLOWED_UPLOAD_SUFFIXES)
 
     with tempfile.TemporaryDirectory(prefix="upload_") as folder:
         video_path = Path(folder) / f"upload{suffix}"
-        save_upload(video.file, video_path, state.settings.max_upload_mb * 1024 * 1024)
+        content_hash = save_upload(video.file, video_path, state.settings.max_upload_mb * 1024 * 1024)
+        cache_key = f"sha256:{content_hash}"
+
+        cached = find_cached_result(state.cache, cache_key)
+        if cached:
+            return cached.model_copy(update={"video_id": video_id})
 
         try:
             prediction = state.detector.predict(video_path)
@@ -147,11 +168,55 @@ def predict_from_upload(request: Request, video: UploadFile = File(...)) -> Pred
             logger.warning("Could not score upload %s: %s", video.filename, error)
             raise HTTPException(status_code=422, detail="The video could not be decoded") from error
 
-    return build_response(prediction, state.detector, video_id=None)
+    response = build_response(prediction, state.detector, video_id)
+    state.cache.put(cache_key, response)
+    logger.info(
+        "Scored upload %s: %.4f (%s) in %.2fs",
+        video_id or content_hash[:12], prediction.ai_score, prediction.verdict, prediction.processing_seconds,
+    )
+    return response
+
+
+@router.post("/predict/clips", response_model=PredictionResponse)
+def predict_from_recorded_clips(
+    request: Request,
+    clips: list[UploadFile] = File(...),
+    video_id: str | None = Form(None, pattern=TIKTOK_VIDEO_ID_PATTERN),
+) -> PredictionResponse:
+    state = request.app.state
+
+    if len(clips) > MAX_RECORDED_CLIPS:
+        raise HTTPException(status_code=422, detail=f"Send at most {MAX_RECORDED_CLIPS} clips")
+    suffixes = [upload_suffix(clip, RECORDED_CLIP_SUFFIXES) for clip in clips]
+
+    with tempfile.TemporaryDirectory(prefix="clips_") as folder:
+        clip_paths, content_hashes = [], []
+        for index, (clip, suffix) in enumerate(zip(clips, suffixes)):
+            clip_path = Path(folder) / f"clip{index}{suffix}"
+            content_hashes.append(save_upload(clip.file, clip_path, MAX_RECORDED_CLIP_BYTES))
+            clip_paths.append(clip_path)
+
+        cache_key = "clips:" + hashlib.sha256("".join(content_hashes).encode()).hexdigest()
+        cached = find_cached_result(state.cache, cache_key)
+        if cached:
+            return cached.model_copy(update={"video_id": video_id})
+
+        try:
+            prediction = state.detector.predict_recorded_clips(clip_paths)
+        except PredictionError as error:
+            logger.warning("Could not score %d recorded clips: %s", len(clip_paths), error)
+            raise HTTPException(status_code=422, detail="The recorded clips could not be decoded") from error
+
+    response = build_response(prediction, state.detector, video_id)
+    state.cache.put(cache_key, response)
+    logger.info(
+        "Scored %d recorded clips of %s: %.4f (%s) in %.2fs",
+        len(clip_paths), video_id or "an unknown video", prediction.ai_score, prediction.verdict, prediction.processing_seconds,
+    )
+    return response
 
 
 def create_app(settings: Settings | None = None, detector=None, downloader=None) -> FastAPI:
-    """Build the app. Tests pass in fake detector and downloader objects to skip the real model."""
     settings = settings or Settings.from_env()
 
     @asynccontextmanager

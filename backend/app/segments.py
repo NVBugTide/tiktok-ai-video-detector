@@ -1,12 +1,4 @@
-"""Pick clips from a video and normalize each one exactly the way training did.
-
-The exported inference.py only ever scores the clip in the middle of a video.
-A TikTok video can look real in the middle and obviously generated at the
-start, so the API scores a few clips spread over the whole video instead.
-Every clip still goes through the same H.264 normalization as training;
-tests/test_segments.py checks that the centered clip matches inference.py
-frame for frame.
-"""
+"""Picks clip positions spread over a video and normalizes each clip exactly the way training did."""
 import subprocess
 import tempfile
 from pathlib import Path
@@ -16,17 +8,11 @@ import numpy as np
 
 
 def segment_starts(duration: float, clip_seconds: float, count: int) -> list[float]:
-    """Start times of `count` clips spread evenly over the video, in seconds.
-
-    Short videos get fewer, overlapping clips; a video shorter than one clip
-    is scored once from the beginning, just like in training.
-    """
     if count < 1:
         raise ValueError("count must be at least 1")
     if duration <= clip_seconds:
         return [0.0]
     if count == 1:
-        # Same arithmetic as preprocess_video in inference.py, so the clip is identical.
         return [(duration - clip_seconds) / 2]
 
     latest_start = duration - clip_seconds
@@ -45,12 +31,14 @@ def _run(command: list[str], timeout: float) -> bytes:
     return result.stdout
 
 
-def normalize_clip(inference: ModuleType, path: Path, cfg: dict, start: float, duration: float) -> np.ndarray:
-    """Return the RGB frames of one normalized clip, shaped (frames, side, side, 3).
+def remux_recording(source: Path, target: Path, timeout: float) -> None:
+    _run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-i", str(source), "-map", "0:v:0", "-an", "-c", "copy", str(target),
+    ], timeout=timeout)
 
-    This follows preprocess_video in inference.py step by step; the only
-    difference is that the caller chooses where the clip starts.
-    """
+
+def normalize_clip(inference: ModuleType, path: Path, cfg: dict, start: float, duration: float) -> np.ndarray:
     side, seconds, fps = cfg["canvas_size"], cfg["clip_seconds"], cfg["canonical_fps"]
     frame_count = round(seconds * fps)
     span = min(duration - start, seconds)

@@ -1,9 +1,4 @@
-"""In-memory result cache so the same video is never scored twice in a short time.
-
-This keeps the MVP free of extra services. When the API runs as several
-workers or containers, swap this class for a Redis-backed one with the same
-get/put methods.
-"""
+"""Thread-safe in-memory cache for prediction results, with a size limit and an expiry time."""
 import threading
 import time
 from collections import OrderedDict
@@ -11,8 +6,6 @@ from typing import Any
 
 
 class ResultCache:
-    """A small least-recently-used cache whose entries expire, safe to share between threads."""
-
     def __init__(self, max_items: int, ttl_seconds: int):
         self._max_items = max_items
         self._ttl_seconds = ttl_seconds
