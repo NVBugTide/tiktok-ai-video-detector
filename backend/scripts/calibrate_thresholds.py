@@ -8,6 +8,10 @@ real validation videos: by default "likely AI" flags 3% of them and "uncertain" 
 The mix that catches the most AI videos on validation wins and is written to
 backend/calibration.json. The test split is only reported, never used to choose.
 
+The winning mix also gets Platt scaling: a logistic curve fitted on the validation
+scores that turns a raw score into a calibrated probability. Brier score and expected
+calibration error on the test split show how much closer to real odds it gets.
+
 Run from the repository root with FFmpeg 6.1.1 on PATH:
     python -m backend.scripts.calibrate_thresholds --manifest eval/manifest.csv --scores eval/clip_scores.csv
 
@@ -26,11 +30,12 @@ import pandas as pd
 import torch
 
 from backend.app.config import Settings
-from backend.app.detector import AGGREGATIONS, VideoScorer, ensure_ffmpeg_available
+from backend.app.detector import AGGREGATIONS, PlattScaling, VideoScorer, ensure_ffmpeg_available, score_logit
 from backend.app.segments import segment_starts
 
 CLIP_COUNTS = (1, 3, 5)
 SAVE_EVERY = 50
+CALIBRATION_BINS = 10
 
 _scorer: VideoScorer | None = None
 
@@ -101,6 +106,52 @@ def threshold_at_fpr(real_scores: np.ndarray, target_fpr: float) -> float:
 def rates_at(labels: np.ndarray, scores: np.ndarray, threshold: float) -> dict:
     flagged = scores >= threshold
     return {"fpr": float(flagged[labels == 0].mean()), "recall": float(flagged[labels == 1].mean())}
+
+
+def fit_platt(scores: np.ndarray, labels: np.ndarray) -> PlattScaling:
+    logits = np.array([score_logit(score) for score in scores])
+    positives, negatives = (labels == 1).sum(), (labels == 0).sum()
+    targets = np.where(labels == 1, (positives + 1) / (positives + 2), 1 / (negatives + 2))
+
+    def loss(parameters: np.ndarray) -> float:
+        z = parameters[0] * logits + parameters[1]
+        return float(np.sum(np.logaddexp(0, z) - targets * z))
+
+    parameters = np.zeros(2)
+    for _ in range(100):
+        predicted = 1 / (1 + np.exp(-(parameters[0] * logits + parameters[1])))
+        weights = predicted * (1 - predicted)
+        gradient = np.array([np.sum((predicted - targets) * logits), np.sum(predicted - targets)])
+        hessian = np.array([
+            [np.sum(weights * logits * logits), np.sum(weights * logits)],
+            [np.sum(weights * logits), np.sum(weights)],
+        ]) + 1e-9 * np.eye(2)
+        step = np.linalg.solve(hessian, gradient)
+        step_size = 1.0
+        while loss(parameters - step_size * step) > loss(parameters) and step_size > 1e-6:
+            step_size /= 2
+        parameters = parameters - step_size * step
+        if np.abs(step_size * step).max() < 1e-10:
+            break
+    return PlattScaling(slope=float(parameters[0]), intercept=float(parameters[1]))
+
+
+def brier_score(probabilities: np.ndarray, labels: np.ndarray) -> float:
+    return float(np.mean((probabilities - labels) ** 2))
+
+
+def expected_calibration_error(probabilities: np.ndarray, labels: np.ndarray) -> float:
+    bins = np.minimum((probabilities * CALIBRATION_BINS).astype(int), CALIBRATION_BINS - 1)
+    error = 0.0
+    for index in range(CALIBRATION_BINS):
+        in_bin = bins == index
+        if in_bin.any():
+            error += in_bin.mean() * abs(probabilities[in_bin].mean() - labels[in_bin].mean())
+    return float(error)
+
+
+def calibration_quality(probabilities: np.ndarray, labels: np.ndarray) -> dict:
+    return {"brier": brier_score(probabilities, labels), "ece": expected_calibration_error(probabilities, labels)}
 
 
 def video_scores(clip_scores: pd.DataFrame, manifest: pd.DataFrame) -> pd.DataFrame:
@@ -176,6 +227,16 @@ def main() -> None:
         print(f"Single centred clip vs Kaggle scores: mean difference {difference.mean():.4f}, max {difference.max():.4f}")
 
     best = table.iloc[0]
+    chosen = scores[(scores.clips == best.clips) & (scores.aggregation == best.aggregation)]
+    val, test = chosen[chosen.split == "val"], chosen[chosen.split == "test"]
+    platt = fit_platt(val.score.to_numpy(), val.label.to_numpy())
+    test_labels, test_scores = test.label.to_numpy(), test.score.to_numpy()
+    test_probabilities = np.array([platt(score) for score in test_scores])
+    raw_quality = calibration_quality(test_scores, test_labels)
+    platt_quality = calibration_quality(test_probabilities, test_labels)
+    print(f"Platt scaling: slope {platt.slope:.4f}, intercept {platt.intercept:.4f}")
+    print(f"Test Brier {raw_quality['brier']:.4f} -> {platt_quality['brier']:.4f}, ECE {raw_quality['ece']:.4f} -> {platt_quality['ece']:.4f}")
+
     model_version = Path(json.loads((args.artifacts / "config.json").read_text())["output_dir"]).name
     calibration = {
         "model_version": model_version,
@@ -183,17 +244,22 @@ def main() -> None:
         "aggregation": best.aggregation,
         "thresholds": {"likely_ai": float(best.likely_ai_threshold), "uncertain": float(best.uncertain_threshold)},
         "targets": {"likely_ai_val_fpr": args.ai_fpr, "uncertain_val_fpr": args.uncertain_fpr},
+        "probability": {"method": "platt", "slope": platt.slope, "intercept": platt.intercept, "fitted_on": "val"},
         "metrics": {
             "val": {"auroc": best.val_auroc, "fpr": best.val_fpr, "recall": best.val_recall},
             "test": {
                 "auroc": best.test_auroc,
                 "likely_ai": {"fpr": best.test_fpr, "recall": best.test_recall},
                 "uncertain_or_ai": {"fpr": best.test_fpr_uncertain, "recall": best.test_recall_uncertain},
+                "calibration": {"raw_score": raw_quality, "probability": platt_quality},
             },
         },
         "videos": {split: int(count) for split, count in manifest.split.value_counts().items()},
         "created": date.today().isoformat(),
-        "notes": "Thresholds chosen on the validation split. Val and test come from the training datasets, not TikTok.",
+        "notes": (
+            "Thresholds and Platt scaling fitted on the validation split, which is about half AI videos. "
+            "Val and test come from the training datasets, not TikTok."
+        ),
     }
     args.output.write_text(json.dumps(calibration, indent=2) + "\n", encoding="utf-8")
     print(f"\nWrote {args.output}: {best.clips} clips, {best.aggregation}, likely_ai >= {best.likely_ai_threshold:.4f}")

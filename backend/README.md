@@ -42,6 +42,7 @@ Example response:
 {
   "video_id": "7312345678901234567",
   "ai_score": 0.7914,
+  "probability": 0.8438,
   "verdict": "likely_ai",
   "clip_scores": [0.6521, 0.8817, 0.8404],
   "thresholds": {"likely_ai": 0.6431, "uncertain": 0.224},
@@ -51,7 +52,8 @@ Example response:
 }
 ```
 
-- `ai_score` is a raw model score, not a probability. Show the verdict, not a percentage.
+- `ai_score` is the raw model score. It ranks videos well but is not a probability.
+- `probability` is the calibrated chance that the video is AI-generated, from Platt scaling fitted on the validation split. It assumes about half the videos are AI, as in that split, so on a feed with fewer AI videos the real odds are lower. It is `null` when `calibration.json` has no Platt parameters.
 - `clip_scores` are in playback order.
 - `video_id` is only echoed back. Results are cached by the file's SHA-256, so a client cannot plant a wrong result for someone else's video.
 
@@ -61,7 +63,7 @@ Errors: `400` not a TikTok link, `403` link downloads are off, `413`/`415` uploa
 
 The model was trained on one 2-second clip from the middle of each video. Because TikTok videos often change scene, the API scores several clips spread over the video and averages them. Every clip goes through the same H.264 normalization as training.
 
-`backend/calibration.json` sets the clip count, how scores are combined and both thresholds. Without it, the API scores one centred clip with the threshold from `model/api_artifacts/config.json`.
+`backend/calibration.json` sets the clip count, how scores are combined, both thresholds and the Platt scaling parameters. Without it, the API scores one centred clip with the threshold from `model/api_artifacts/config.json`.
 
 Recorded clips from the extension are slightly longer than one clip. The API remuxes each recording, since browser recordings have no duration, and scores the 2 seconds in its middle.
 
@@ -71,7 +73,7 @@ To recalibrate after retraining:
 python -m backend.scripts.calibrate_thresholds --manifest eval/manifest.csv --scores eval/clip_scores.csv
 ```
 
-The manifest needs `split` (`val` or `test`), `label` (0 real, 1 AI) and `local_path`. Thresholds target 3% false positives for `likely_ai` and 10% for `uncertain` on real validation videos; change them with `--ai-fpr` and `--uncertain-fpr`.
+The manifest needs `split` (`val` or `test`), `label` (0 real, 1 AI) and `local_path`. Thresholds target 3% false positives for `likely_ai` and 10% for `uncertain` on real validation videos; change them with `--ai-fpr` and `--uncertain-fpr`. The script also fits Platt scaling on the validation scores and reports Brier score and calibration error on the test split. For v3, calibration error drops from 0.105 to 0.036.
 
 ## Configuration
 

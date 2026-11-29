@@ -7,7 +7,17 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app.config import Settings
-from backend.app.detector import AGGREGATIONS, Prediction, PredictionError, ScoringPolicy, classify_score, load_scoring_policy
+import numpy as np
+
+from backend.app.detector import (
+    AGGREGATIONS,
+    PlattScaling,
+    Prediction,
+    PredictionError,
+    ScoringPolicy,
+    classify_score,
+    load_scoring_policy,
+)
 from backend.app.downloader import InvalidVideoUrl, VideoDownloadError, VideoRejected, validate_tiktok_url
 from backend.app.main import create_app
 
@@ -15,7 +25,10 @@ VIDEO_URL = "https://www.tiktok.com/@creator/video/7312345678901234567"
 
 
 class FakeDetector:
-    policy = ScoringPolicy(clips=3, aggregation="mean", likely_ai_threshold=0.9071, uncertain_threshold=0.5, source="test")
+    policy = ScoringPolicy(
+        clips=3, aggregation="mean", likely_ai_threshold=0.9071, uncertain_threshold=0.5, source="test",
+        probability=PlattScaling(slope=0.5, intercept=1.0),
+    )
     ai_threshold = policy.likely_ai_threshold
     uncertain_threshold = policy.uncertain_threshold
     model_version = "test_model"
@@ -33,7 +46,10 @@ class FakeDetector:
             raise self.error
         score = AGGREGATIONS[self.policy.aggregation](self.clip_scores)
         verdict = classify_score(score, self.ai_threshold, self.uncertain_threshold)
-        return Prediction(ai_score=score, verdict=verdict, clip_scores=self.clip_scores, processing_seconds=0.01)
+        probability = self.policy.probability(score)
+        return Prediction(
+            ai_score=score, probability=probability, verdict=verdict, clip_scores=self.clip_scores, processing_seconds=0.01
+        )
 
     def predict_recorded_clips(self, clip_paths: list[Path]) -> Prediction:
         self.recorded_clip_counts.append(len(clip_paths))
@@ -145,6 +161,7 @@ def test_predict_returns_verdict_clip_scores_and_thresholds(client):
     assert body["clip_scores"] == [0.93, 0.95, 0.97]
     assert body["verdict"] == "likely_ai"
     assert body["thresholds"] == {"likely_ai": 0.9071, "uncertain": 0.5}
+    assert body["probability"] == pytest.approx(PlattScaling(0.5, 1.0)(0.95), abs=1e-4)
     assert body["cached"] is False
 
 
@@ -173,6 +190,51 @@ def test_policy_reads_calibration_file(tmp_path):
     policy = load_scoring_policy(calibration, "video_detector_v3", model_threshold=0.9071, fallback_uncertain=0.5)
 
     assert (policy.clips, policy.aggregation, policy.likely_ai_threshold, policy.uncertain_threshold) == (5, "median", 0.8, 0.4)
+    assert policy.probability is None
+
+
+def test_policy_reads_platt_scaling(tmp_path):
+    calibration = tmp_path / "calibration.json"
+    calibration.write_text(
+        '{"model_version": "video_detector_v3", "clips": 3, "aggregation": "mean",'
+        ' "thresholds": {"likely_ai": 0.8, "uncertain": 0.4},'
+        ' "probability": {"method": "platt", "slope": 0.5, "intercept": 1.0}}'
+    )
+    policy = load_scoring_policy(calibration, "video_detector_v3", model_threshold=0.9071, fallback_uncertain=0.5)
+
+    assert policy.probability == PlattScaling(slope=0.5, intercept=1.0)
+
+
+def test_platt_scaling_is_monotonic_and_safe_at_the_extremes():
+    platt = PlattScaling(slope=40.0, intercept=-5.0)
+    probabilities = [platt(score) for score in (0.0, 1e-12, 0.2, 0.5, 0.8, 1.0)]
+
+    assert probabilities == sorted(probabilities)
+    assert all(0.0 <= probability <= 1.0 for probability in probabilities)
+
+
+def test_fit_platt_recovers_a_known_curve():
+    from backend.scripts.calibrate_thresholds import fit_platt
+
+    generator = np.random.default_rng(0)
+    logits = generator.normal(0, 3, size=20_000)
+    scores = 1 / (1 + np.exp(-logits))
+    labels = (generator.random(logits.size) < 1 / (1 + np.exp(-(0.6 * logits + 0.8)))).astype(int)
+    platt = fit_platt(scores, labels)
+
+    assert platt.slope == pytest.approx(0.6, abs=0.05)
+    assert platt.intercept == pytest.approx(0.8, abs=0.08)
+
+
+def test_fit_platt_survives_saturated_scores():
+    from backend.scripts.calibrate_thresholds import fit_platt
+
+    scores = np.array([1e-10, 1e-9, 0.3, 0.7, 1.0, 1.0])
+    labels = np.array([0, 0, 1, 0, 1, 1])
+    platt = fit_platt(scores, labels)
+
+    assert np.isfinite([platt.slope, platt.intercept]).all()
+    assert 0.0 < platt(0.5) < 1.0
 
 
 def test_policy_refuses_calibration_made_for_another_model(tmp_path):

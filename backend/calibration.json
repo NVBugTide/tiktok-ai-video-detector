@@ -10,6 +10,12 @@
     "likely_ai_val_fpr": 0.03,
     "uncertain_val_fpr": 0.1
   },
+  "probability": {
+    "method": "platt",
+    "slope": 0.536229246576328,
+    "intercept": 0.9715610838219969,
+    "fitted_on": "val"
+  },
   "metrics": {
     "val": {
       "auroc": 0.9621952999562108,
@@ -25,6 +31,16 @@
       "uncertain_or_ai": {
         "fpr": 0.09865470852017937,
         "recall": 0.9027777777777778
+      },
+      "calibration": {
+        "raw_score": {
+          "brier": 0.09709195950371025,
+          "ece": 0.10531874387167643
+        },
+        "probability": {
+          "brier": 0.07436865977053762,
+          "ece": 0.03635796213198792
+        }
       }
     }
   },
@@ -33,5 +49,5 @@
     "val": 876
   },
   "created": "2026-11-28",
-  "notes": "Thresholds chosen on the validation split. Val and test come from the training datasets, not TikTok."
+  "notes": "Thresholds and Platt scaling fitted on the validation split, which is about half AI videos. Val and test come from the training datasets, not TikTok."
 }

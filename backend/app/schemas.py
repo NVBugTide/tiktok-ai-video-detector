@@ -22,6 +22,9 @@ class Thresholds(BaseModel):
 class PredictionResponse(BaseModel):
     video_id: str | None = Field(description="TikTok video ID, when the link or the extension provided one")
     ai_score: float = Field(description="Combined score of all clips, between 0 and 1; not a calibrated probability")
+    probability: float | None = Field(
+        description="Calibrated chance that the video is AI-generated, fitted on the validation split; null without calibration"
+    )
     verdict: Verdict
     clip_scores: list[float] = Field(description="Score of each clip, in the order they appear in the video")
     thresholds: Thresholds

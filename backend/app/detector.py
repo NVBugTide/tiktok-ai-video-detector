@@ -2,10 +2,13 @@
 
 Clip features are rounded through fp16 before the head, exactly as in training,
 and requests take turns on the model because parallel batches only slow each other down on CPU.
+The combined score is a ranking, not a probability; when calibration.json has Platt scaling
+parameters, they turn it into a calibrated chance that the video is AI-generated.
 """
 import importlib.util
 import json
 import logging
+import math
 import shutil
 import subprocess
 import threading
@@ -33,14 +36,38 @@ AGGREGATIONS = {
     "max": lambda scores: float(np.max(scores)),
 }
 
+LOGIT_EPSILON = 1e-6
+
 
 class PredictionError(Exception):
     pass
 
 
+def score_logit(score: float) -> float:
+    clipped = min(max(score, LOGIT_EPSILON), 1 - LOGIT_EPSILON)
+    return math.log(clipped / (1 - clipped))
+
+
+def sigmoid(value: float) -> float:
+    if value >= 0:
+        return 1 / (1 + math.exp(-value))
+    exponential = math.exp(value)
+    return exponential / (1 + exponential)
+
+
+@dataclass(frozen=True)
+class PlattScaling:
+    slope: float
+    intercept: float
+
+    def __call__(self, score: float) -> float:
+        return sigmoid(self.slope * score_logit(score) + self.intercept)
+
+
 @dataclass(frozen=True)
 class Prediction:
     ai_score: float
+    probability: float | None
     verdict: str
     clip_scores: tuple[float, ...]
     processing_seconds: float
@@ -53,6 +80,7 @@ class ScoringPolicy:
     likely_ai_threshold: float
     uncertain_threshold: float
     source: str
+    probability: PlattScaling | None = None
 
     def __post_init__(self):
         if self.clips < 1:
@@ -114,12 +142,14 @@ def load_scoring_policy(
             f"but the loaded model is {model_version}. Run calibrate_thresholds.py again."
         )
 
+    platt = calibration.get("probability")
     return ScoringPolicy(
         clips=calibration["clips"],
         aggregation=calibration["aggregation"],
         likely_ai_threshold=calibration["thresholds"]["likely_ai"],
         uncertain_threshold=calibration["thresholds"]["uncertain"],
         source=calibration_path.name,
+        probability=PlattScaling(platt["slope"], platt["intercept"]) if platt else None,
     )
 
 
@@ -212,6 +242,7 @@ class Detector:
         score = AGGREGATIONS[self.policy.aggregation](clip_scores)
         return Prediction(
             ai_score=score,
+            probability=self.policy.probability(score) if self.policy.probability else None,
             verdict=classify_score(score, self.ai_threshold, self.uncertain_threshold),
             clip_scores=tuple(clip_scores),
             processing_seconds=time.perf_counter() - started,

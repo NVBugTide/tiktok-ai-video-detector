@@ -50,6 +50,7 @@ def build_response(prediction: Prediction, detector: Detector, video_id: str | N
     return PredictionResponse(
         video_id=video_id,
         ai_score=round(prediction.ai_score, 6),
+        probability=None if prediction.probability is None else round(prediction.probability, 4),
         verdict=prediction.verdict,
         clip_scores=[round(score, 6) for score in prediction.clip_scores],
         thresholds=Thresholds(likely_ai=detector.ai_threshold, uncertain=detector.uncertain_threshold),
