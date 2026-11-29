@@ -17,9 +17,13 @@ const VERDICT_DISPLAY: Record<Verdict, { Icon: typeof XCircle; color: string; la
 };
 
 function describeResult(result: ScanResult): string {
-  const score = Math.round(result.ai_score * 100);
   const clips = result.clip_scores.length === 1 ? "1 clip" : `${result.clip_scores.length} clips`;
-  return `AI score ${score}/100 from ${clips}${result.cached ? " · cached" : ""}`;
+  const cached = result.cached ? " · cached" : "";
+  // Only the calibrated probability deserves a percent sign; the raw score is just a ranking.
+  if (result.probability === null || result.probability === undefined) {
+    return `AI score ${Math.round(result.ai_score * 100)}/100 from ${clips}${cached}`;
+  }
+  return `${Math.round(result.probability * 100)}% chance of AI from ${clips}${cached}`;
 }
 
 export function ScanStatus({ result, progressMessage, errorMessage }: ScanStatusProps) {
