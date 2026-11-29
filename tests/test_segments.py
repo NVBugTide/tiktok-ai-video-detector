@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from backend.app.config import Settings
-from backend.app.segments import normalize_clip, segment_starts
+from backend.app.segments import normalize_clip, remux_recording, segment_starts
 
 
 def test_single_clip_is_centred_like_training():
@@ -90,3 +90,22 @@ def test_other_clip_positions_give_different_frames(inference_module, model_conf
     last_clip = normalize_clip(inference_module, synthetic_video, model_config, starts[-1], duration)
 
     assert not np.array_equal(first_clip, last_clip)
+
+
+def test_remuxed_browser_recording_gets_a_duration(inference_module, model_config, synthetic_video, tmp_path):
+    # "-live 1" writes WebM the way a browser's MediaRecorder does: no duration in the header.
+    recording = tmp_path / "recording.webm"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(synthetic_video), "-t", "2.5", "-c:v", "libvpx-vp9",
+         "-deadline", "realtime", "-f", "webm", "-live", "1", str(recording)],
+        check=True,
+    )
+    remuxed = tmp_path / "recording.mkv"
+    remux_recording(recording, remuxed, timeout=30)
+
+    duration = inference_module.probe_video(remuxed, model_config)["duration"]
+    start = segment_starts(duration, model_config["clip_seconds"], count=1)[0]
+    frames = normalize_clip(inference_module, remuxed, model_config, start, duration)
+
+    assert duration == pytest.approx(2.5, abs=0.1)
+    assert frames.shape == (model_config["num_frames"], model_config["canvas_size"], model_config["canvas_size"], 3)

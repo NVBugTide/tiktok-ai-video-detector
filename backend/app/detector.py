@@ -1,4 +1,8 @@
-"""Loads the exported model once and scores videos clip by clip."""
+"""Loads the exported model once and scores a video by scoring several clips and combining them.
+
+Clip features are rounded through fp16 before the head, exactly as in training,
+and requests take turns on the model because parallel batches only slow each other down on CPU.
+"""
 import importlib.util
 import json
 import logging
@@ -6,6 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,7 +19,7 @@ from types import ModuleType
 import numpy as np
 import torch
 
-from .segments import normalize_clip, segment_starts
+from .segments import normalize_clip, remux_recording, segment_starts
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +35,7 @@ AGGREGATIONS = {
 
 
 class PredictionError(Exception):
-    """Raised when a video cannot be decoded or scored."""
+    pass
 
 
 @dataclass(frozen=True)
@@ -43,8 +48,6 @@ class Prediction:
 
 @dataclass(frozen=True)
 class ScoringPolicy:
-    """How many clips to score per video, how to combine them, and where the verdict bands start."""
-
     clips: int
     aggregation: str
     likely_ai_threshold: float
@@ -73,11 +76,6 @@ def ensure_ffmpeg_available() -> None:
 
 
 def classify_score(score: float, ai_threshold: float, uncertain_threshold: float) -> str:
-    """Map a video score to one of three verdicts shown in the extension.
-
-    The score is not a calibrated probability, so the extension shows a middle
-    "uncertain" band instead of forcing every video into AI or real.
-    """
     if score >= ai_threshold:
         return LIKELY_AI
     if score >= uncertain_threshold:
@@ -86,11 +84,6 @@ def classify_score(score: float, ai_threshold: float, uncertain_threshold: float
 
 
 def load_inference_module(artifacts_dir: Path) -> ModuleType:
-    """Import inference.py straight from the artifacts folder.
-
-    The file is exported by the training notebook together with the weights, so
-    loading it from there keeps the preprocessing and the model in sync.
-    """
     source = artifacts_dir / "inference.py"
     if not source.is_file():
         raise FileNotFoundError(f"inference.py was not found in {artifacts_dir}")
@@ -104,11 +97,6 @@ def load_inference_module(artifacts_dir: Path) -> ModuleType:
 def load_scoring_policy(
     calibration_path: Path, model_version: str, model_threshold: float, fallback_uncertain: float
 ) -> ScoringPolicy:
-    """Read the policy written by backend/scripts/calibrate_thresholds.py.
-
-    Without a calibration file the API falls back to what the model was
-    trained and tuned for: one centered clip and the threshold in config.json.
-    """
     if not calibration_path.is_file():
         logger.warning("No calibration file at %s; scoring one centered clip per video", calibration_path)
         return ScoringPolicy(
@@ -136,25 +124,35 @@ def load_scoring_policy(
 
 
 class VideoScorer:
-    """Turns clips of a video into raw model scores. Knows nothing about thresholds."""
-
     def __init__(self, artifacts_dir: Path, device: str = "cpu"):
         self.inference = load_inference_module(artifacts_dir)
         self._predictor = self.inference.VideoPredictor(artifacts_dir, device=device)
         self.cfg = self._predictor.cfg
         self.model_version = Path(self.cfg.get("output_dir", "unknown")).name
         self.model_threshold = float(self.cfg["threshold"])
-        # Running several batches at once on CPU only makes each one slower, so requests take turns.
         self._model_lock = threading.Lock()
 
     def probe_duration(self, video_path: Path) -> float:
         return float(self.inference.probe_video(video_path, self.cfg)["duration"])
 
     def score_clips(self, video_path: Path, starts: list[float], duration: float) -> list[float]:
-        # Each clip is a separate single-threaded FFmpeg run, so they can be normalized side by side.
         with ThreadPoolExecutor(max_workers=len(starts)) as pool:
             clips = list(pool.map(lambda start: normalize_clip(self.inference, video_path, self.cfg, start, duration), starts))
+        return self._score_frames(clips)
 
+    def score_recorded_clips(self, clip_paths: list[Path]) -> list[float]:
+        def prepare(clip_path: Path) -> np.ndarray:
+            remuxed_path = clip_path.with_name(f"{clip_path.stem}_remuxed.mkv")
+            remux_recording(clip_path, remuxed_path, self.cfg["encode_timeout"])
+            duration = self.probe_duration(remuxed_path)
+            start = segment_starts(duration, self.cfg["clip_seconds"], count=1)[0]
+            return normalize_clip(self.inference, remuxed_path, self.cfg, start, duration)
+
+        with ThreadPoolExecutor(max_workers=len(clip_paths)) as pool:
+            clips = list(pool.map(prepare, clip_paths))
+        return self._score_frames(clips)
+
+    def _score_frames(self, clips: list[np.ndarray]) -> list[float]:
         batch = np.stack([self.inference.transform_frames(frames, self.cfg) for frames in clips])
         return self._run_model(batch)
 
@@ -163,8 +161,6 @@ class VideoScorer:
         device = self._predictor.device
         frames = torch.from_numpy(batch).to(device)
 
-        # Mirrors VideoPredictor.predict: fp16 autocast on GPU only, and features rounded
-        # through fp16 because the head was trained on fp16-cached features.
         with self._model_lock:
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=device.type == "cuda" and self.cfg["amp"]):
                 features = self._predictor.encoder(frames)
@@ -190,13 +186,26 @@ class Detector:
     def uncertain_threshold(self) -> float:
         return self.policy.uncertain_threshold
 
+    @property
+    def clip_seconds(self) -> float:
+        return float(self.scorer.cfg["clip_seconds"])
+
     def predict(self, video_path: Path) -> Prediction:
+        def score_video() -> list[float]:
+            duration = self.scorer.probe_duration(video_path)
+            starts = segment_starts(duration, self.clip_seconds, self.policy.clips)
+            return self.scorer.score_clips(video_path, starts, duration)
+
+        return self._predict(score_video)
+
+    def predict_recorded_clips(self, clip_paths: list[Path]) -> Prediction:
+        return self._predict(lambda: self.scorer.score_recorded_clips(clip_paths))
+
+    def _predict(self, score_clips: Callable[[], list[float]]) -> Prediction:
         started = time.perf_counter()
 
         try:
-            duration = self.scorer.probe_duration(video_path)
-            starts = segment_starts(duration, self.scorer.cfg["clip_seconds"], self.policy.clips)
-            clip_scores = self.scorer.score_clips(video_path, starts, duration)
+            clip_scores = score_clips()
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
             raise PredictionError(str(error)) from error
 

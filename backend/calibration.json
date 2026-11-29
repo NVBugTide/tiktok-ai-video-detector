@@ -1,0 +1,37 @@
+{
+  "model_version": "video_detector_v3",
+  "clips": 3,
+  "aggregation": "mean",
+  "thresholds": {
+    "likely_ai": 0.6430899600187938,
+    "uncertain": 0.22396052644277611
+  },
+  "targets": {
+    "likely_ai_val_fpr": 0.03,
+    "uncertain_val_fpr": 0.1
+  },
+  "metrics": {
+    "val": {
+      "auroc": 0.9621952999562108,
+      "fpr": 0.029411764705882353,
+      "recall": 0.7672811059907834
+    },
+    "test": {
+      "auroc": 0.9589312406576981,
+      "likely_ai": {
+        "fpr": 0.033632286995515695,
+        "recall": 0.7819444444444444
+      },
+      "uncertain_or_ai": {
+        "fpr": 0.09865470852017937,
+        "recall": 0.9027777777777778
+      }
+    }
+  },
+  "videos": {
+    "test": 1166,
+    "val": 876
+  },
+  "created": "2026-11-28",
+  "notes": "Thresholds chosen on the validation split. Val and test come from the training datasets, not TikTok."
+}

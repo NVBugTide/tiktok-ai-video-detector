@@ -19,11 +19,13 @@ class FakeDetector:
     ai_threshold = policy.likely_ai_threshold
     uncertain_threshold = policy.uncertain_threshold
     model_version = "test_model"
+    clip_seconds = 2.0
 
     def __init__(self, clip_scores: tuple[float, ...] = (0.93, 0.95, 0.97), error: Exception | None = None):
         self.clip_scores = clip_scores
         self.error = error
         self.calls = 0
+        self.recorded_clip_counts = []
 
     def predict(self, video_path: Path) -> Prediction:
         self.calls += 1
@@ -32,6 +34,10 @@ class FakeDetector:
         score = AGGREGATIONS[self.policy.aggregation](self.clip_scores)
         verdict = classify_score(score, self.ai_threshold, self.uncertain_threshold)
         return Prediction(ai_score=score, verdict=verdict, clip_scores=self.clip_scores, processing_seconds=0.01)
+
+    def predict_recorded_clips(self, clip_paths: list[Path]) -> Prediction:
+        self.recorded_clip_counts.append(len(clip_paths))
+        return self.predict(clip_paths[0])
 
 
 class FakeDownloader:
@@ -60,9 +66,22 @@ def downloader():
 
 @pytest.fixture
 def client(detector, downloader):
-    app = create_app(Settings(max_upload_mb=1), detector=detector, downloader=downloader)
+    settings = Settings(max_upload_mb=1, enable_url_downloads=True)
+    app = create_app(settings, detector=detector, downloader=downloader)
     with TestClient(app) as test_client:
         yield test_client
+
+
+def upload(client, content: bytes, video_id: str | None = None):
+    files = {"video": ("video.mp4", io.BytesIO(content), "video/mp4")}
+    data = {"video_id": video_id} if video_id else None
+    return client.post("/predict/upload", files=files, data=data)
+
+
+def upload_clips(client, contents: list[bytes], suffix: str = ".webm", video_id: str | None = None):
+    files = [("clips", (f"clip{index}{suffix}", io.BytesIO(content), "video/webm")) for index, content in enumerate(contents)]
+    data = {"video_id": video_id} if video_id else None
+    return client.post("/predict/clips", files=files, data=data)
 
 
 @pytest.mark.parametrize(
@@ -110,6 +129,7 @@ def test_health_reports_model(client):
         "model_version": "test_model",
         "device": "cpu",
         "clips_per_video": 3,
+        "clip_seconds": 2.0,
         "aggregation": "mean",
         "calibration": "test",
     }
@@ -211,7 +231,7 @@ def test_predict_rejects_non_tiktok_link(client, downloader):
     [(VideoRejected("The video is too long"), 422), (VideoDownloadError("private video"), 502)],
 )
 def test_download_problems_map_to_status_codes(detector, error, status_code):
-    app = create_app(Settings(), detector=detector, downloader=FakeDownloader(error=error))
+    app = create_app(Settings(enable_url_downloads=True), detector=detector, downloader=FakeDownloader(error=error))
     with TestClient(app) as client:
         response = client.post("/predict", json={"url": VIDEO_URL})
 
@@ -220,7 +240,7 @@ def test_download_problems_map_to_status_codes(detector, error, status_code):
 
 def test_undecodable_video_returns_422(downloader):
     detector = FakeDetector(error=PredictionError("ffmpeg failed"))
-    app = create_app(Settings(), detector=detector, downloader=downloader)
+    app = create_app(Settings(enable_url_downloads=True), detector=detector, downloader=downloader)
     with TestClient(app) as client:
         response = client.post("/predict", json={"url": VIDEO_URL})
 
@@ -228,12 +248,53 @@ def test_undecodable_video_returns_422(downloader):
     assert "ffmpeg" not in response.json()["detail"]
 
 
+def test_url_downloads_are_off_by_default(detector, downloader):
+    app = create_app(Settings(), detector=detector, downloader=downloader)
+    with TestClient(app) as client:
+        response = client.post("/predict", json={"url": VIDEO_URL})
+
+    assert response.status_code == 403
+    assert "/predict/upload" in response.json()["detail"]
+    assert downloader.calls == 0
+
+
 def test_upload_scores_video(client):
-    files = {"video": ("clip.mp4", io.BytesIO(b"not really a video"), "video/mp4")}
-    response = client.post("/predict/upload", files=files)
+    response = upload(client, b"not really a video")
 
     assert response.status_code == 200
     assert response.json()["video_id"] is None
+    assert response.json()["verdict"] == "likely_ai"
+
+
+def test_upload_echoes_the_tiktok_video_id(client):
+    response = upload(client, b"not really a video", video_id="7312345678901234567")
+
+    assert response.json()["video_id"] == "7312345678901234567"
+
+
+def test_upload_rejects_a_malformed_video_id(client, detector):
+    response = upload(client, b"not really a video", video_id="../../etc/passwd")
+
+    assert response.status_code == 422
+    assert detector.calls == 0
+
+
+def test_same_upload_is_served_from_cache(client, detector):
+    first = upload(client, b"the same bytes", video_id="111")
+    second = upload(client, b"the same bytes", video_id="222")
+
+    assert first.json()["cached"] is False
+    assert second.json()["cached"] is True
+    assert second.json()["video_id"] == "222"
+    assert detector.calls == 1
+
+
+def test_cache_is_keyed_by_content_not_by_claimed_video_id(client, detector):
+    upload(client, b"first video", video_id="7312345678901234567")
+    response = upload(client, b"a different video", video_id="7312345678901234567")
+
+    assert response.json()["cached"] is False
+    assert detector.calls == 2
 
 
 def test_upload_rejects_unknown_file_type(client):
@@ -248,3 +309,44 @@ def test_upload_rejects_large_file(client):
     response = client.post("/predict/upload", files={"video": ("big.mp4", two_megabytes, "video/mp4")})
 
     assert response.status_code == 413
+
+
+def test_recorded_clips_are_scored_together(client, detector):
+    response = upload_clips(client, [b"start", b"middle", b"end"], video_id="7312345678901234567")
+
+    assert response.status_code == 200
+    assert response.json()["video_id"] == "7312345678901234567"
+    assert response.json()["clip_scores"] == [0.93, 0.95, 0.97]
+    assert detector.recorded_clip_counts == [3]
+
+
+def test_same_recorded_clips_are_served_from_cache(client, detector):
+    upload_clips(client, [b"start", b"middle", b"end"])
+    response = upload_clips(client, [b"start", b"middle", b"end"])
+
+    assert response.json()["cached"] is True
+    assert detector.recorded_clip_counts == [3]
+
+
+def test_recorded_clips_reject_other_file_types(client, detector):
+    response = upload_clips(client, [b"start"], suffix=".txt")
+
+    assert response.status_code == 415
+    assert detector.recorded_clip_counts == []
+
+
+def test_recorded_clips_reject_too_many_clips(client, detector):
+    response = upload_clips(client, [b"clip"] * 9)
+
+    assert response.status_code == 422
+    assert detector.recorded_clip_counts == []
+
+
+def test_undecodable_recorded_clips_return_422(downloader):
+    detector = FakeDetector(error=PredictionError("ffmpeg failed"))
+    app = create_app(Settings(), detector=detector, downloader=downloader)
+    with TestClient(app) as client:
+        response = upload_clips(client, [b"start", b"middle", b"end"])
+
+    assert response.status_code == 422
+    assert "ffmpeg" not in response.json()["detail"]

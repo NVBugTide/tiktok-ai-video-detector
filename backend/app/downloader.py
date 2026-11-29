@@ -1,4 +1,4 @@
-"""Downloads a single TikTok video into a temporary folder using yt-dlp."""
+"""Downloads one TikTok video with yt-dlp. Only used when ENABLE_URL_DOWNLOADS is turned on."""
 import re
 import tempfile
 from collections.abc import Iterator
@@ -14,23 +14,18 @@ VIDEO_ID_PATTERN = re.compile(r"/video/(\d+)")
 
 
 class InvalidVideoUrl(ValueError):
-    """The link is not a TikTok video link we are willing to fetch."""
+    pass
 
 
 class VideoDownloadError(RuntimeError):
-    """yt-dlp could not fetch the video (network error, private video, blocked, ...)."""
+    pass
 
 
 class VideoRejected(VideoDownloadError):
-    """The video exists but breaks one of our limits, such as length or file size."""
+    pass
 
 
 def validate_tiktok_url(url: str) -> str:
-    """Return the cleaned URL, or raise InvalidVideoUrl.
-
-    Only TikTok hosts are accepted so the server can never be pointed at
-    arbitrary addresses, including ones inside our own network.
-    """
     parsed = urlparse(url.strip())
     host = (parsed.hostname or "").lower()
 
@@ -61,7 +56,6 @@ class TikTokDownloader:
 
     @contextmanager
     def download(self, url: str) -> Iterator[tuple[str, Path]]:
-        """Yield (video_id, path). The file and its folder are deleted afterwards."""
         with tempfile.TemporaryDirectory(prefix="tiktok_") as folder:
             yield self._download_into(url, Path(folder))
 
@@ -69,7 +63,6 @@ class TikTokDownloader:
         rejection_reason = None
 
         def check_before_download(info: dict, *, incomplete: bool) -> str | None:
-            # yt-dlp calls this once the metadata is known; returning a string skips the download.
             nonlocal rejection_reason
             if incomplete:
                 return None

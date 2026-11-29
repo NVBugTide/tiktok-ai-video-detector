@@ -20,7 +20,7 @@ class Thresholds(BaseModel):
 
 
 class PredictionResponse(BaseModel):
-    video_id: str | None
+    video_id: str | None = Field(description="TikTok video ID, when the link or the extension provided one")
     ai_score: float = Field(description="Combined score of all clips, between 0 and 1; not a calibrated probability")
     verdict: Verdict
     clip_scores: list[float] = Field(description="Score of each clip, in the order they appear in the video")
@@ -35,5 +35,6 @@ class HealthResponse(BaseModel):
     model_version: str
     device: str
     clips_per_video: int
+    clip_seconds: float = Field(description="Length of one scored clip; the extension records clips a bit longer than this")
     aggregation: str
     calibration: str
