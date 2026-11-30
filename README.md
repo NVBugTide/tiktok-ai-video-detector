@@ -8,7 +8,9 @@ A Chrome extension that checks the TikTok video you're watching and tells you wh
 
 AI video generators have become good enough that many people can't tell a generated clip from a real one anymore. This extension is created to help people in AI/real videos classification.
 
-## Video Walkthrough: [https://youtu.be/6kXv3P0DGyQ](https://youtu.be/TUK7FY7KdrQ) (sound added)
+## Video Walkthrough:
+
+[https://youtu.be/6kXv3P0DGyQ](https://youtu.be/TUK7FY7KdrQ) (sound added)
 
 ## How It Works
 
