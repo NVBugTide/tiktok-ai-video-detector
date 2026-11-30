@@ -19,12 +19,9 @@ The project has three parts.
 - Transfer learning: a frozen ImageNet-pretrained EfficientNet-B0 extracts features, and an MLP head is trained on them
 - Metric: AUROC
 - Metric score: later
-- Datasets:
-  - AI videos:
-    - AIGVD Bench (trained on 3k5 videos)
-    - Datapoint AI (trained on nearly 3k AI videos for newer generator models)
-  - Real videos:
-    - AIGVD Bench (6k5 videos for balanced training)
+- Datasets (2,983 videos of each class, split 70/15/15 into train, validation and test):
+  - AI videos: Datapoint AI, which covers newer generator models
+  - Real videos: AIGVD-Bench
 
 **2. Backend: FastAPI**
 - Scores three short clips taken from the start, middle, and end of a video and averages them, as some TikTok videos are not fully AI-generated. Add 2 thresholds to turn the score into a verdict, and use Platt scaling to convert it into a probability (`backend/calibration.json`).
@@ -48,7 +45,7 @@ The project has three parts.
 | Model | PyTorch, torchvision (EfficientNet-B0), NumPy, OpenCV, pandas |
 | Backend | FastAPI, Uvicorn, Pydantic, python-multipart |
 | Extension | Chrome Manifest V3, React, Vite, Tailwind CSS, Radix UI, lucide-react |
-| External tools | FFmpeg 6.1.1 with libx264, Kaggle notebooks for training, yt-dlp (optional, local testing only) |
+| External tools | FFmpeg 6.1.1 with libx264, Kaggle notebooks for training |
 | Testing | pytest, httpx |
 | Data storage | No database. Model weights and calibration live in files (`detector.pt`, `calibration.json`), results are cached in the backend's memory, and scan history is kept in `chrome.storage.local` |
 
@@ -59,7 +56,17 @@ You'll need:
 - **Python 3.11 or newer**
 - **Node.js 18 or newer**
 - **Google Chrome**
-- **FFmpeg 6.1.1** with libx264, installed and on your `PATH`. This is the version the model was trained with; other versions work but shift the scores slightly. Check it with `ffmpeg -version`.
+- **FFmpeg** with libx264 (it includes `ffprobe`), on your `PATH`. The model was trained with FFmpeg 6.1.1; other versions work but shift the scores slightly.
+
+Install FFmpeg with one of these, then open a new terminal so `PATH` is refreshed:
+
+```bash
+winget install Gyan.FFmpeg      # Windows
+brew install ffmpeg             # macOS
+sudo apt install ffmpeg         # Ubuntu/Debian (Ubuntu 24.04 ships 6.1.1)
+```
+
+Check it with `ffmpeg -version`. The backend refuses to start and names the missing tool if `ffmpeg` or `ffprobe` is not found.
 
 ### 1. Clone the repository
 
