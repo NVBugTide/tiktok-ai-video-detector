@@ -10,26 +10,35 @@ AI video generators have become good enough that many people can't tell a genera
 
 ## How It Works
 
-![System diagram](docs/system-diagram.svg)
+![System diagram](System%20Diagram.png)
 
 The project has three parts.
 
-**The model** is trained offline in Kaggle notebooks. Each video is cut into a 2-second clip, cropped to a square, scaled to 256 pixels and re-encoded with the same H.264 settings, so the model can't cheat by looking at things like resolution or file format. An EfficientNet-B0 pretrained on ImageNet turns 6 frames of the clip into features, and a small MLP head trained on those features decides how AI-like the clip looks. The EfficientNet backbone stays frozen: we also tried fine-tuning it, but it didn't do better.
+**1. Training**
+- Trained offline in Kaggle notebooks
+- Transfer learning: a frozen ImageNet-pretrained EfficientNet-B0 extracts features, and an MLP head is trained on them
+- Metric: AUROC
+- Metric score: later
+- Datasets:
+  - AI videos:
+    - AIGVD Bench (trained on 3k5 videos)
+    - Datapoint AI (trained on nearly 3k AI videos for newer generator models)
+  - Real videos:
+    - AIGVD Bench (6k5 videos for balanced training)
 
-**The backend** is a FastAPI service that loads the trained model. It scores three clips taken from the start, middle and end of a video and averages them, because a TikTok video can look real in one part and clearly generated in another. Two thresholds turn that score into a verdict, and Platt scaling turns it into a probability. Both were chosen on the validation split by a calibration script, and they're stored in `backend/calibration.json`.
+**2. Backend: FastAPI**
+- Scores three short clips taken from the start, middle, and end of a video and averages them, as some TikTok videos are not fully AI-generated. Add 2 thresholds to turn the score into a verdict, and use Platt scaling to convert it into a probability (`backend/calibration.json`).
 
-**The extension** runs in your browser. When you press Scan, it finds the video you're watching. If the page links to a normal video file, the extension sends the whole file to the backend. Usually TikTok streams the video in small pieces instead, so the extension quickly records three short clips from the video and sends those. The backend never downloads anything from TikTok on its own.
+**3. Extension:** the extension runs in the local browser. When you press Scan, it finds the video you're watching.
+- Frontend: Chrome extension popup (React + Vite + Tailwind CSS, Manifest V3)
 
-On the held-out test split, the model reaches an AUROC of 0.959. At the "likely AI" threshold it catches 78% of AI videos while flagging 3.4% of real ones. These numbers come from the same datasets the model was trained on, though. Real TikTok videos are harder, and the model still misses some of them (see the roadmap).
+## Demo
 
-## Datasets
-
-| Videos | Dataset |
-|---|---|
-| AI-generated | [Datapoint AI: text-to-video human preferences 326k](https://huggingface.co/datasets/datapointai/text-to-video-human-preferences-326k) |
-| Real | [AIGVD-Bench](https://huggingface.co/datasets/AIGVDBench/AIGVDBench) |
-
-The original plan was to use GenVideo-100K. We switched to these two datasets instead.
+<p align="center">
+  <img src="docs/demo/likely-ai.png" alt="Likely AI-Generated" width="32%">
+  <img src="docs/demo/uncertain.png" alt="Can't Tell for Sure" width="32%">
+  <img src="docs/demo/likely-real.png" alt="No Clear Signs of AI" width="32%">
+</p>
 
 ## Tech Stack
 
@@ -128,7 +137,7 @@ Here's the response for an AI-generated video from the test split:
 ```
 tiktok-ai-video-detector/
 ├── backend/            FastAPI service, calibration script and calibration.json
-├── docs/               System diagram
+├── docs/demo/          Extension demo screenshots
 ├── extension/frontend/ Chrome extension (React + Vite)
 ├── model/
 │   ├── api_artifacts/  Trained model and inference code used by the backend
