@@ -1,6 +1,5 @@
 """API tests that run without the real model, FFmpeg or network access."""
 import io
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -18,10 +17,9 @@ from backend.app.detector import (
     classify_score,
     load_scoring_policy,
 )
-from backend.app.downloader import InvalidVideoUrl, VideoDownloadError, VideoRejected, validate_tiktok_url
 from backend.app.main import create_app
 
-VIDEO_URL = "https://www.tiktok.com/@creator/video/7312345678901234567"
+VIDEO_ID = "7312345678901234567"
 
 
 class FakeDetector:
@@ -56,34 +54,14 @@ class FakeDetector:
         return self.predict(clip_paths[0])
 
 
-class FakeDownloader:
-    def __init__(self, video_id: str = "7312345678901234567", error: Exception | None = None):
-        self.video_id = video_id
-        self.error = error
-        self.calls = 0
-
-    @contextmanager
-    def download(self, url: str):
-        self.calls += 1
-        if self.error:
-            raise self.error
-        yield self.video_id, Path("fake.mp4")
-
-
 @pytest.fixture
 def detector():
     return FakeDetector()
 
 
 @pytest.fixture
-def downloader():
-    return FakeDownloader()
-
-
-@pytest.fixture
-def client(detector, downloader):
-    settings = Settings(max_upload_mb=1, enable_url_downloads=True)
-    app = create_app(settings, detector=detector, downloader=downloader)
+def client(detector):
+    app = create_app(Settings(max_upload_mb=1), detector=detector)
     with TestClient(app) as test_client:
         yield test_client
 
@@ -108,34 +86,6 @@ def test_classify_score_bands(score, expected):
     assert classify_score(score, ai_threshold=0.9071, uncertain_threshold=0.5) == expected
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "https://www.tiktok.com/@creator/video/7312345678901234567",
-        "https://vm.tiktok.com/ZMabc123/",
-        "http://m.tiktok.com/v/video/7312345678901234567",
-    ],
-)
-def test_accepts_tiktok_video_links(url):
-    assert validate_tiktok_url(url)
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "https://example.com/video/123",
-        "https://www.tiktok.com.evil.com/video/123",
-        "https://www.tiktok.com/@creator",
-        "file:///etc/passwd",
-        "https://user:pass@www.tiktok.com/@creator/video/123",
-        "https://www.tiktok.com:8443/@creator/video/123",
-    ],
-)
-def test_rejects_other_links(url):
-    with pytest.raises(InvalidVideoUrl):
-        validate_tiktok_url(url)
-
-
 def test_health_reports_model(client):
     response = client.get("/health")
 
@@ -151,12 +101,12 @@ def test_health_reports_model(client):
     }
 
 
-def test_predict_returns_verdict_clip_scores_and_thresholds(client):
-    response = client.post("/predict", json={"url": VIDEO_URL})
+def test_upload_returns_verdict_clip_scores_and_thresholds(client):
+    response = upload(client, b"not really a video", video_id=VIDEO_ID)
 
     assert response.status_code == 200
     body = response.json()
-    assert body["video_id"] == "7312345678901234567"
+    assert body["video_id"] == VIDEO_ID
     assert body["ai_score"] == pytest.approx(0.95)
     assert body["clip_scores"] == [0.93, 0.95, 0.97]
     assert body["verdict"] == "likely_ai"
@@ -261,77 +211,21 @@ def test_policy_rejects_invalid_values(arguments):
         ScoringPolicy(source="test", **arguments)
 
 
-def test_repeat_scan_is_served_from_cache(client, detector, downloader):
-    first = client.post("/predict", json={"url": VIDEO_URL})
-    second = client.post("/predict", json={"url": VIDEO_URL})
-
-    assert first.json()["cached"] is False
-    assert second.json()["cached"] is True
-    assert second.json()["ai_score"] == first.json()["ai_score"]
-    assert downloader.calls == 1
-    assert detector.calls == 1
-
-
-def test_short_link_reuses_cache_after_resolving(client, detector, downloader):
-    client.post("/predict", json={"url": VIDEO_URL})
-    response = client.post("/predict", json={"url": "https://vm.tiktok.com/ZMabc123/"})
-
-    assert response.json()["cached"] is True
-    assert downloader.calls == 2
-    assert detector.calls == 1
-
-
-def test_predict_rejects_non_tiktok_link(client, downloader):
-    response = client.post("/predict", json={"url": "https://example.com/video/1"})
-
-    assert response.status_code == 400
-    assert downloader.calls == 0
-
-
-@pytest.mark.parametrize(
-    ("error", "status_code"),
-    [(VideoRejected("The video is too long"), 422), (VideoDownloadError("private video"), 502)],
-)
-def test_download_problems_map_to_status_codes(detector, error, status_code):
-    app = create_app(Settings(enable_url_downloads=True), detector=detector, downloader=FakeDownloader(error=error))
-    with TestClient(app) as client:
-        response = client.post("/predict", json={"url": VIDEO_URL})
-
-    assert response.status_code == status_code
-
-
-def test_undecodable_video_returns_422(downloader):
+def test_undecodable_upload_returns_422():
     detector = FakeDetector(error=PredictionError("ffmpeg failed"))
-    app = create_app(Settings(enable_url_downloads=True), detector=detector, downloader=downloader)
+    app = create_app(Settings(), detector=detector)
     with TestClient(app) as client:
-        response = client.post("/predict", json={"url": VIDEO_URL})
+        response = upload(client, b"not really a video")
 
     assert response.status_code == 422
     assert "ffmpeg" not in response.json()["detail"]
 
 
-def test_url_downloads_are_off_by_default(detector, downloader):
-    app = create_app(Settings(), detector=detector, downloader=downloader)
-    with TestClient(app) as client:
-        response = client.post("/predict", json={"url": VIDEO_URL})
-
-    assert response.status_code == 403
-    assert "/predict/upload" in response.json()["detail"]
-    assert downloader.calls == 0
-
-
-def test_upload_scores_video(client):
+def test_upload_without_video_id_returns_null_id(client):
     response = upload(client, b"not really a video")
 
     assert response.status_code == 200
     assert response.json()["video_id"] is None
-    assert response.json()["verdict"] == "likely_ai"
-
-
-def test_upload_echoes_the_tiktok_video_id(client):
-    response = upload(client, b"not really a video", video_id="7312345678901234567")
-
-    assert response.json()["video_id"] == "7312345678901234567"
 
 
 def test_upload_rejects_a_malformed_video_id(client, detector):
@@ -352,8 +246,8 @@ def test_same_upload_is_served_from_cache(client, detector):
 
 
 def test_cache_is_keyed_by_content_not_by_claimed_video_id(client, detector):
-    upload(client, b"first video", video_id="7312345678901234567")
-    response = upload(client, b"a different video", video_id="7312345678901234567")
+    upload(client, b"first video", video_id=VIDEO_ID)
+    response = upload(client, b"a different video", video_id=VIDEO_ID)
 
     assert response.json()["cached"] is False
     assert detector.calls == 2
@@ -374,10 +268,10 @@ def test_upload_rejects_large_file(client):
 
 
 def test_recorded_clips_are_scored_together(client, detector):
-    response = upload_clips(client, [b"start", b"middle", b"end"], video_id="7312345678901234567")
+    response = upload_clips(client, [b"start", b"middle", b"end"], video_id=VIDEO_ID)
 
     assert response.status_code == 200
-    assert response.json()["video_id"] == "7312345678901234567"
+    assert response.json()["video_id"] == VIDEO_ID
     assert response.json()["clip_scores"] == [0.93, 0.95, 0.97]
     assert detector.recorded_clip_counts == [3]
 
@@ -404,9 +298,9 @@ def test_recorded_clips_reject_too_many_clips(client, detector):
     assert detector.recorded_clip_counts == []
 
 
-def test_undecodable_recorded_clips_return_422(downloader):
+def test_undecodable_recorded_clips_return_422():
     detector = FakeDetector(error=PredictionError("ffmpeg failed"))
-    app = create_app(Settings(), detector=detector, downloader=downloader)
+    app = create_app(Settings(), detector=detector)
     with TestClient(app) as client:
         response = upload_clips(client, [b"start", b"middle", b"end"])
 
