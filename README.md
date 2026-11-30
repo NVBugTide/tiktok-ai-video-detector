@@ -107,12 +107,6 @@ Then go to `chrome://extensions`, turn on **Developer mode**, click **Load unpac
 
 Open any TikTok video in Chrome, click the extension icon and press **Scan Current Video**. Keep the popup open for about ten seconds. You'll see one of three results: **Likely AI-Generated**, **Can't Tell for Sure** or **No Clear Signs of AI**, along with a score for each part of the video.
 
-### 5. Run the tests (optional)
-
-```bash
-pytest tests
-```
-
 ## Example
 
 You can also call the backend directly with any short video file:
@@ -154,25 +148,25 @@ tiktok-ai-video-detector/
 
 ## Roadmap
 
-- [x] Plan the project and draw the first system diagram
-- [x] Pick datasets: Datapoint AI for AI videos and AIGVD-Bench for real ones
-- [x] Train a baseline EfficientNet-B0 classifier
-- [x] Train an MLP head on frozen EfficientNet-B0 features
-- [x] Audit the data for shortcuts and fix them with H.264 normalization. Resolution alone told real and AI videos apart.
-- [x] Try fine-tuning the backbone. It didn't beat the frozen version, so we kept that one.
-- [x] Export the model for inference
-- [x] Build the FastAPI backend with upload and clip endpoints and an in-memory cache
-- [x] Score three clips per video instead of only the middle one, after the middle-only version missed an AI video on TikTok
-- [x] Calibrate thresholds on the validation split, running the scoring in parallel on Kaggle
-- [x] Return a calibrated probability with Platt scaling
-- [x] Write backend tests
-- [x] Build the extension popup with React and Tailwind
-- [x] Read the video from the user's TikTok tab and record clips when TikTok streams it
-- [x] Stop the server from downloading TikTok videos itself, to respect TikTok's terms
-- [ ] Build an evaluation set of real TikTok videos
-- [ ] Retrain with TikTok-style re-encoding and a stronger backbone, since the model still misses some TikTok AI videos
-- [ ] Scan automatically while scrolling and show a badge on each video
-- [ ] Support Facebook and other platforms
-- [ ] Package the backend with Docker and add Redis for shared caching
-- [ ] Deploy the backend and publish the extension to the Chrome Web Store
-- [ ] Explain why a video looks AI-generated
+- [x] Plan the project and sketch the first system diagram.
+- [x] Choose the datasets: Datapoint AI for AI-generated videos and AIGVD-Bench for real videos.
+- [x] Train an initial EfficientNet-B0 classifier as a baseline.
+- [x] Freeze EfficientNet-B0 and train an MLP head on its features.
+- [x] Check for shortcuts in the data. Resolution alone could distinguish real videos from AI videos, so normalize the videos with consistent resolution and H.264 encoding.
+- [x] Try fine-tuning the backbone. It didn’t outperform the frozen model, so keep the frozen version.
+- [x] Export the model for inference.
+- [x] Build a FastAPI backend with endpoints for video uploads and clips, plus an in-memory cache.
+- [x] Score three clips from each video after the middle-clip approach missed an AI video on TikTok.
+- [x] Run validation scoring in parallel on Kaggle and use the results to set detection thresholds.
+- [x] Apply Platt scaling to turn model scores into calibrated probabilities.
+- [x] Write tests for the backend.
+- [x] Build the extension popup with React and Tailwind.
+- [x] Capture videos from the user’s TikTok tab, recording clips when TikTok streams the video.
+- [x] Remove server-side TikTok downloads to respect TikTok’s terms.
+- [ ] Collect real TikTok videos for an evaluation set.
+- [ ] Retrain with TikTok-style re-encoding and a stronger backbone to improve detection of AI videos the model still misses.
+- [ ] Automatically scan videos as the user scrolls and display a result badge on each one.
+- [ ] Add support for Facebook and other platforms.
+- [ ] Package the backend with Docker and use Redis to share cached results across server instances.
+- [ ] Deploy the backend and publish the extension to the Chrome Web Store.
+- [ ] Add explanations for why a video is flagged as AI-generated.
