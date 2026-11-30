@@ -146,6 +146,7 @@ tiktok-ai-video-detector/
 └── tests/              Backend tests
 ```
 
+## Video Walkthrough: https://youtu.be/6kXv3P0DGyQ
 ## Roadmap
 
 - [x] Plan the project and sketch the first system diagram.
