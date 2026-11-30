@@ -23,15 +23,7 @@ from .detector import (
     ensure_ffmpeg_available,
     load_scoring_policy,
 )
-from .downloader import (
-    InvalidVideoUrl,
-    TikTokDownloader,
-    VideoDownloadError,
-    VideoRejected,
-    validate_tiktok_url,
-    video_id_from_url,
-)
-from .schemas import HealthResponse, PredictionResponse, PredictUrlRequest, Thresholds
+from .schemas import HealthResponse, PredictionResponse, Thresholds
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("detector_api")
@@ -103,46 +95,6 @@ def health(request: Request) -> HealthResponse:
         aggregation=policy.aggregation,
         calibration=policy.source,
     )
-
-
-@router.post("/predict", response_model=PredictionResponse)
-def predict_from_url(body: PredictUrlRequest, request: Request) -> PredictionResponse:
-    state = request.app.state
-
-    if not state.settings.enable_url_downloads:
-        raise HTTPException(
-            status_code=403,
-            detail="Downloading by link is turned off on this server; upload the video file to /predict/upload instead",
-        )
-
-    try:
-        url = validate_tiktok_url(body.url)
-    except InvalidVideoUrl as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-
-    cached = find_cached_result(state.cache, video_id_from_url(url))
-    if cached:
-        return cached
-
-    try:
-        with state.downloader.download(url) as (video_id, video_path):
-            cached = find_cached_result(state.cache, video_id)
-            if cached:
-                return cached
-            prediction = state.detector.predict(video_path)
-    except VideoRejected as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    except VideoDownloadError as error:
-        logger.warning("Download failed for %s: %s", url, error)
-        raise HTTPException(status_code=502, detail="Could not download this TikTok video") from error
-    except PredictionError as error:
-        logger.warning("Could not score %s: %s", url, error)
-        raise HTTPException(status_code=422, detail="The video could not be decoded") from error
-
-    response = build_response(prediction, state.detector, video_id)
-    state.cache.put(video_id, response)
-    logger.info("Scored %s: %.4f (%s) in %.2fs", video_id, prediction.ai_score, prediction.verdict, prediction.processing_seconds)
-    return response
 
 
 @router.post("/predict/upload", response_model=PredictionResponse)
@@ -217,7 +169,7 @@ def predict_from_recorded_clips(
     return response
 
 
-def create_app(settings: Settings | None = None, detector=None, downloader=None) -> FastAPI:
+def create_app(settings: Settings | None = None, detector=None) -> FastAPI:
     settings = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -234,7 +186,6 @@ def create_app(settings: Settings | None = None, detector=None, downloader=None)
         else:
             app.state.detector = detector
 
-        app.state.downloader = downloader or TikTokDownloader(settings.max_video_seconds, settings.max_download_mb)
         app.state.cache = ResultCache(settings.cache_size, settings.cache_ttl_seconds)
         logger.info("Detector %s is ready", app.state.detector.model_version)
         yield

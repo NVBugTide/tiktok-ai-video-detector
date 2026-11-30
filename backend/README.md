@@ -2,11 +2,11 @@
 
 FastAPI service that scores TikTok videos for the browser extension. The extension sends the video the user is watching, either the whole file or a few short clips it recorded, and gets back a verdict: `likely_ai`, `uncertain` or `likely_real`.
 
-The server never downloads from TikTok by itself, because that breaks TikTok's terms and gets the server's IP blocked. A download-by-link endpoint exists for local testing only.
+The server never downloads from TikTok by itself, because that breaks TikTok's terms and gets the server's IP blocked.
 
 ## Setup
 
-Requires Python 3.11+ and **FFmpeg 6.1.1 with libx264** on `PATH`. The model was trained with that version; other versions shift the scores slightly.
+Requires Python 3.11+ and **FFmpeg with libx264** on `PATH` (see the main [README](../README.md#setup) for install commands). The model was trained with FFmpeg 6.1.1; other versions shift the scores slightly.
 
 From the repository root, on Windows:
 
@@ -34,7 +34,6 @@ Interactive docs: http://localhost:8000/docs
 | GET | `/health` | | Model version, clip count and clip length |
 | POST | `/predict/upload` | form: `video` file, optional `video_id` | Score a whole video file |
 | POST | `/predict/clips` | form: one `clips` file per clip, optional `video_id` | Score clips recorded by the extension |
-| POST | `/predict` | `{"url": "<tiktok link>"}` | Download and score; needs `ENABLE_URL_DOWNLOADS=true` |
 
 Example response:
 
@@ -57,7 +56,7 @@ Example response:
 - `clip_scores` are in playback order.
 - `video_id` is only echoed back. Results are cached by the file's SHA-256, so a client cannot plant a wrong result for someone else's video.
 
-Errors: `400` not a TikTok link, `403` link downloads are off, `413`/`415` upload too large or wrong type, `422` video cannot be decoded or breaks a limit, `502` TikTok refused the download.
+Errors: `413`/`415` upload too large or wrong type, `422` video cannot be decoded, too many clips or a malformed `video_id`.
 
 ## How scoring works
 
@@ -83,9 +82,7 @@ The manifest needs `split` (`val` or `test`), `label` (0 real, 1 AI) and `local_
 | `CALIBRATION_PATH` | `backend/calibration.json` | Clip count and thresholds |
 | `DEVICE` | `cpu` | `cpu` or `cuda` |
 | `UNCERTAIN_THRESHOLD` | `0.5` | Only used without a calibration file |
-| `ENABLE_URL_DOWNLOADS` | `false` | Enables `/predict`, for local testing |
-| `MAX_VIDEO_SECONDS` | `600` | Length limit for link downloads |
-| `MAX_DOWNLOAD_MB` / `MAX_UPLOAD_MB` | `100` | Size limits |
+| `MAX_UPLOAD_MB` | `100` | Size limit for `/predict/upload` |
 | `CACHE_SIZE` / `CACHE_TTL_SECONDS` | `1000` / `86400` | In-memory result cache |
 | `ALLOWED_ORIGINS` | empty | Allowed extension origins; empty allows any Chrome extension |
 | `LOG_LEVEL` | `INFO` | Logging level |
@@ -100,5 +97,4 @@ API tests use a fake model and need no network. The clip tests also need FFmpeg 
 
 ## Notes
 
-- If link downloads start failing with `502`, update yt-dlp: `pip install -U yt-dlp`.
 - The cache is in memory and resets on restart. For several workers, swap `ResultCache` for a Redis-backed class with the same `get`/`put` methods.
