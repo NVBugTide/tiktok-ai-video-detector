@@ -18,7 +18,7 @@ The project has three parts.
 - Trained offline in Kaggle notebooks
 - Transfer learning: a frozen ImageNet-pretrained EfficientNet-B0 extracts features, and an MLP head is trained on them
 - Metric: AUROC
-- Metric score: later
+- Metric score for testing: 0.954
 - Datasets (2,983 videos of each class, split 70/15/15 into train, validation and test):
   - AI videos: Datapoint AI, which covers newer generator models
   - Real videos: AIGVD-Bench
